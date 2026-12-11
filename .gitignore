@@ -1,0 +1,19 @@
+# OS cruft
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor / tooling
+*.swp
+*~
+.vscode/*.json
+.idea/*.xml
+
+# Node / build (unused now, in case this grows)
+node_modules/
+dist/
+build/
+
+# Python (scratch scripts, if any get added)
+__pycache__/
+*.pyc

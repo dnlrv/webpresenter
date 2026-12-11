@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Presenter</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --panel: #12151d;
+      --line: #1f2330;
+      --text: #e8eaed;
+      --muted: #9aa3b2;
+      --accent: #5b8cff;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Stage: centers the media and fills the space above the control bar. */
+    #stage {
+      flex: 1;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 48px 24px;
+      cursor: pointer;           /* click anywhere on an image to advance */
+      user-select: none;
+    }
+    #media { position: relative; }
+    #media img, #media video {
+      max-width: 100%;
+      max-height: calc(100vh - 140px);
+      object-fit: contain;
+      display: block;
+      border-radius: 6px;
+      box-shadow: 0 10px 40px rgba(0, 0, 0, .5);
+      transition: opacity .2s ease;
+    }
+
+    /* Empty / error states when there's nothing (yet) to show. */
+    #media .placeholder {
+      max-width: 640px;
+      text-align: center;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    #media .placeholder code {
+      background: #1a1f2b;
+      padding: 2px 7px;
+      border-radius: 4px;
+      color: var(--text);
+    }
+
+    /* Control bar */
+    #controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      border-top: 1px solid var(--line);
+      background: var(--panel);
+    }
+    #controls button {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: #181c26;
+      color: var(--text);
+      font: inherit;
+      padding: 8px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    #controls button:hover:not(:disabled) { border-color: var(--accent); }
+    #controls button:disabled { opacity: .4; cursor: default; }
+    #controls button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    #counter {
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      min-width: 3ch;
+      text-align: center;
+    }
+
+    /* Thin progress bar along the top */
+    #progress {
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: var(--line);
+      z-index: 5;
+    }
+    #bar { height: 100%; width: 0; background: var(--accent); transition: width .2s ease; }
+
+    /* "h" hides the control bar for a clean view; the stage click still advances. */
+    body.hide-ui #controls { display: none; }
+
+    @media (max-width: 560px) {
+      #stage { padding: 32px 16px; }
+      #media img, #media video { max-height: calc(100vh - 160px); }
+      #controls button { padding: 10px 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="progress"><div id="bar"></div></div>
+
+  <main id="stage" aria-live="polite">
+    <div id="media"></div>
+  </main>
+
+  <footer id="controls">
+    <button id="prev" type="button">&#9668; Prev</button>
+    <span id="counter" role="status" aria-live="polite">&mdash;</span>
+    <button id="next" type="button">Next &#9654;</button>
+  </footer>
+
+  <noscript>
+    <p style="padding:24px;color:#e8eaed">This presenter needs JavaScript to run.</p>
+  </noscript>
+
+  <!--
+    The editable slide list lives in config.js. It's loaded as a classic
+    <script> (not fetch) so it works when you double-click index.html:
+    browsers block fetch() on file://, but classic scripts load fine.
+    Edit that file to change the order — no need to touch this page.
+  -->
+  <script src="config.js"></script>
+  <script>
+    (function () {
+      "use strict";
+
+      var VIDEO_EXT = ["mp4", "webm", "mov", "m4v", "ogv", "m4p"];
+      var mediaEl = document.getElementById("media");
+      var counterEl = document.getElementById("counter");
+      var barEl = document.getElementById("bar");
+      var prevBtn = document.getElementById("prev");
+      var nextBtn = document.getElementById("next");
+
+      function inferType(src, explicit) {
+        if (explicit) return explicit;
+        var ext = (src.split("?")[0].split(".").pop() || "").toLowerCase();
+        return VIDEO_EXT.indexOf(ext) !== -1 ? "video" : "image";
+      }
+
+      // Accept a flat list of paths, or objects {src, type?, loop?, muted?, autoplay?}.
+      function normalize(list) {
+        if (!Array.isArray(list) || list.length === 0) return [];
+        return list.map(function (entry) {
+          var e = typeof entry === "string" ? { src: entry } : entry;
+          return {
+            src: e.src,
+            type: inferType(e.src, e.type),
+            loop: !!e.loop,
+            muted: e.muted !== false,      // muted by default so the browser allows autoplay
+            autoplay: e.autoplay !== false
+          };
+        });
+      }
+
+      var slides = normalize(typeof SLIDES !== "undefined" ? SLIDES : null);
+      var current = 0;
+
+      function showPlaceholder(html) {
+        mediaEl.innerHTML = '<div class="placeholder">' + html + "</div>";
+      }
+
+      // Config failed to load entirely (config.js missing / typo).
+      if (SLIDES === undefined) {
+        showPlaceholder(
+          "<h2>No slides loaded</h2>" +
+          "<p>Couldn't find <code>config.js</code> next to <code>index.html</code>.</p>" +
+          "<p>Create it with a <code>const SLIDES = [ ... ]</code> list.</p>"
+        );
+        counterEl.textContent = "0 / 0";
+        prevBtn.disabled = nextBtn.disabled = true; // nothing to show — keep the buttons inactive
+        return;
+      }
+      if (slides.length === 0) {
+        showPlaceholder(
+          "<h2>No slides yet</h2>" +
+          "<p>Edit <code>config.js</code> and add some image or video paths, e.g.:</p>" +
+          "<p><code>const SLIDES = [\"media/intro.jpg\", \"media/clip.mp4\"];</code></p>"
+        );
+        counterEl.textContent = "0 / 0";
+        prevBtn.disabled = nextBtn.disabled = true; // nothing to show — keep the buttons inactive
+        return;
+      }
+
+      function updateHUD() {
+        counterEl.textContent = (current + 1) + " / " + slides.length;
+        barEl.style.width = ((current + 1) / slides.length) * 100 + "%";
+        prevBtn.disabled = current === 0;
+        nextBtn.disabled = current === slides.length - 1;
+      }
+
+      function fade(child) {
+        child.style.opacity = "0";
+        // Two frames so the transition actually paints the starting opacity first.
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () { child.style.opacity = "1"; });
+        });
+      }
+
+      function showSlide(i) {
+        current = Math.max(0, Math.min(i, slides.length - 1));
+        var s = slides[current];
+        mediaEl.innerHTML = "";
+
+        if (s.type === "video") {
+          var v = document.createElement("video");
+          v.src = s.src;
+          v.muted = s.muted;
+          v.loop = s.loop;
+          v.controls = true;     // native controls: play/pause, volume
+          v.playsInline = true;
+          v.setAttribute("playsinline", "");
+          v.preload = "auto";
+          v.alt = s.src;
+          fade(v);
+          mediaEl.appendChild(v);
+          if (s.autoplay) {
+            var p = v.play();
+            if (p && p.catch) p.catch(function () { /* autoplay blocked until user interacts */ });
+          }
+        } else {
+          var img = document.createElement("img");
+          img.src = s.src;
+          img.alt = s.src;
+          img.decoding = "async";
+          fade(img);
+          mediaEl.appendChild(img);
+        }
+        updateHUD();
+      }
+
+      function next() { if (current < slides.length - 1) showSlide(current + 1); }
+      function prev() { if (current > 0) showSlide(current - 1); }
+
+      // Buttons
+      nextBtn.addEventListener("click", function (e) { e.stopPropagation(); next(); });
+      prevBtn.addEventListener("click", function (e) { e.stopPropagation(); prev(); });
+
+      // Click the stage to advance (skip when hitting a video's own controls).
+      document.getElementById("stage").addEventListener("click", function (e) {
+        if (e.target.closest("video, button, a, label")) return;
+        next();
+      });
+
+      // Keyboard: arrows / space to move, Home/End to jump, f = fullscreen, h = hide UI.
+      document.addEventListener("keydown", function (e) {
+        // Don't fight clicks on buttons or typing in a field.
+        var t = e.target.tagName;
+        if (t === "BUTTON" || t === "INPUT" || t === "SELECT" || t === "TEXTAREA") return;
+        switch (e.key) {
+          case "ArrowRight": case " ": case "PageDown": case "n": next(); e.preventDefault(); break;
+          case "ArrowLeft":  case "PageUp":   case "p": prev(); e.preventDefault(); break;
+          case "Home": showSlide(0); e.preventDefault(); break;
+          case "End":  showSlide(slides.length - 1); e.preventDefault(); break;
+          case "f": case "F":
+            if (document.fullscreenElement) document.exitFullscreen();
+            else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+            break;
+          case "h": case "H": document.body.classList.toggle("hide-ui"); break;
+        }
+      });
+
+      showSlide(0);
+    })();
+  </script>
+</body>
+</html>
